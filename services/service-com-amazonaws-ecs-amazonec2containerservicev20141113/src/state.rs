@@ -578,6 +578,10 @@ pub use container_references::*;
 mod retired_features;
 pub use retired_features::*;
 
+/// What a container's `resourceRequirements` may ask for, per kind of resource.
+mod resource_requirements;
+pub use resource_requirements::*;
+
 /// The Linux KERNEL CAPABILITIES a container definition adds to or drops from the default
 /// set, and the names those two members take.
 mod kernel_capabilities;
@@ -3356,19 +3360,11 @@ pub const DAEMON_TASK_DEFINITION_NOT_FOUND_TO_RUN_MESSAGE: &str =
 
 /// `InvalidParameterException$message` for a `daemonTaskDefinitionArn` that names a
 /// revision this store HOLDS in a status that can run no new work — the daemon
-/// resource's form of [`TASK_DEFINITION_INACTIVE_MESSAGE`], for the statuses a requested
+/// resource's form of [`task_definition_unusable_message`], for the statuses a requested
 /// delete moves a revision through ([`DAEMON_TASK_DEFINITION_DELETE_IN_PROGRESS`],
-/// [`DAEMON_TASK_DEFINITION_DELETED`]).
+/// [`DAEMON_TASK_DEFINITION_DELETED`]). RECORDED for that surface, which states the
+/// condition rather than the status the revision stands in.
 pub const DAEMON_TASK_DEFINITION_INACTIVE_MESSAGE: &str = "DaemonTaskDefinition is inactive";
-
-/// `InvalidParameterException$message` for a `taskDefinition` that names a revision this
-/// store holds in a status that cannot run new work — the `DeregisterTaskDefinition` doc:
-/// "You can't use an `INACTIVE` task definition to run new tasks or create new services,
-/// and you can't update an existing service to reference an `INACTIVE` task definition."
-///
-/// A condition that names no resource, so like its neighbours above it is ONE sentence
-/// whatever family and revision the request named.
-pub const TASK_DEFINITION_INACTIVE_MESSAGE: &str = "TaskDefinition is inactive";
 
 /// Why a `taskDefinition` reference a call would put to WORK cannot be used — the two
 /// conditions `usable_revision` tells apart, each with the sentence it carries.
@@ -3391,17 +3387,18 @@ pub enum TaskDefinitionRefusal {
     /// [`TASK_DEFINITION_NOT_FOUND_TO_RUN_MESSAGE`].
     NotFound,
     /// The reference resolves to a stored revision whose status is not
-    /// [`TASK_DEFINITION_ACTIVE`], with [`TASK_DEFINITION_INACTIVE_MESSAGE`].
-    Inactive,
+    /// [`TASK_DEFINITION_ACTIVE`], with [`task_definition_unusable_message`] naming that
+    /// status.
+    Unusable(&'static str),
 }
 
 impl TaskDefinitionRefusal {
     /// The sentence this refusal carries, the same one whichever operation resolved the
     /// reference.
-    pub fn message(self) -> &'static str {
+    pub fn message(self) -> String {
         match self {
-            Self::NotFound => TASK_DEFINITION_NOT_FOUND_TO_RUN_MESSAGE,
-            Self::Inactive => TASK_DEFINITION_INACTIVE_MESSAGE,
+            Self::NotFound => TASK_DEFINITION_NOT_FOUND_TO_RUN_MESSAGE.to_string(),
+            Self::Unusable(status) => task_definition_unusable_message(status),
         }
     }
 }

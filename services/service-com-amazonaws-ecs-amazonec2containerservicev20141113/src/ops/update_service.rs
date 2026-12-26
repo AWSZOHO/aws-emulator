@@ -827,7 +827,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             controller_after_update,
             input.deployment_configuration.as_ref(),
             requested_controller.map(|_| &snapshot.deployment_configuration),
-        ) {
+        )
+        // The CloudWatch alarms are the OTHER monitor of that same rollout, and
+        // `DeploymentAlarms`' own note holds them to the same controller, so the pair this
+        // update would make is judged for them too, in the same place and the same way
+        // ([`crate::state::deployment_alarms_controller_violation`]).
+        .or_else(|| {
+            crate::state::deployment_alarms_controller_violation(
+                controller_after_update,
+                input.deployment_configuration.as_ref(),
+                requested_controller.map(|_| &snapshot.deployment_configuration),
+            )
+        }) {
             return Err(UpdateServiceErrorModeled::InvalidParameterException(
                 InvalidParameterException {
                     message: Some(message.to_string()),
@@ -927,7 +938,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         // service's OWN revision is untouched by this: the `None` arm below
                         // keeps the key it stored, so a service whose revision was
                         // deregistered can still be scaled.
-                        let message = Some(refusal.message().to_string());
+                        let message = Some(refusal.message());
                         return Err(UpdateServiceErrorModeled::ClientException(
                             ClientException { message },
                         )
@@ -1064,6 +1075,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Some(definition),
                 &requested_registries,
                 &registry_dns_records,
+            ) {
+                return Err(UpdateServiceErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+        }
+        // And the `volumeConfigurations` this update LEAVES the service with — the list it
+        // names, else the one the service already holds — configure volumes the revision it
+        // will run declared `configuredAtLaunch`, matched by name
+        // ([`crate::state::service_volume_configuration_violation`], the same rule the create
+        // and the launches are held to): an entry naming any other volume describes one this
+        // service's tasks have no mount for, so no deployment is started for it.
+        if let Some(definition) = definition.as_ref() {
+            if let Some(message) = crate::state::service_volume_configuration_violation(
+                &definition.volumes,
+                input
+                    .volume_configurations
+                    .as_deref()
+                    .unwrap_or(&snapshot.volume_configurations),
             ) {
                 return Err(UpdateServiceErrorModeled::InvalidParameterException(
                     InvalidParameterException {

@@ -546,10 +546,13 @@ async fn an_auto_scaling_group_provider_reports_the_scaling_configuration_amazon
                 "targetCapacity": 100,
                 "minimumScalingStepSize": 10000,
                 "maximumScalingStepSize": 10000,
-                "instanceWarmupPeriod": 10000,
+                // The warm-up's accepted maximum is the one Amazon ECS publishes in the
+                // sentence it refuses a longer period with ("less than or equal to 9999"),
+                // which stops one below the snapshot's own `@range`.
+                "instanceWarmupPeriod": 9999,
             })),
             managed_draining: Some("ENABLED"),
-            expect_scaling: (100, 10000, 10000, 10000),
+            expect_scaling: (100, 10000, 10000, 9999),
             expect_status: None,
             expect_draining: "ENABLED",
         },

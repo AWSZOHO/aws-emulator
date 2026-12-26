@@ -588,6 +588,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+            // The DEVICES this container reserves have to be an amount their own kind of
+            // resource takes: a count of GPUs or every GPU on the instance, the name of an
+            // accelerator, or every Neuron device — each from that kind's own sentence
+            // ([`crate::state::resource_requirement_violation`]). A revision asking for an
+            // amount Amazon ECS could never assign is refused here rather than at the
+            // placement nobody is there to be told about.
+            if let Some(message) = crate::state::resource_requirement_violation(
+                definition.resource_requirements.as_deref().unwrap_or_default(),
+            ) {
+                return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                    ClientException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
             // The `linuxParameters` values Amazon ECS publishes a closed catalog for: the
             // Linux capabilities the container adds to or drops from the set Docker gives it,
             // and the mount options of each tmpfs volume it mounts. The model targets a plain
@@ -815,6 +831,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(RegisterTaskDefinitionErrorModeled::ClientException(
                 ClientException {
                     message: Some(message),
+                },
+            )
+            .into());
+        }
+
+        // And the Neuron devices a container reserves are allocated whole to it, so a task may
+        // reserve them in at most ONE of its containers
+        // ([`crate::state::neuron_device_container_violation`]) and only in a revision validated
+        // against the capacity those devices belong to
+        // ([`crate::state::neuron_device_compatibility_violation`]). Weighed over the whole
+        // list, before any revision is allocated.
+        if let Some(message) =
+            crate::state::neuron_device_container_violation(&input.container_definitions).or_else(
+                || {
+                    crate::state::neuron_device_compatibility_violation(
+                        &input.container_definitions,
+                        input.requires_compatibilities.as_deref().unwrap_or_default(),
+                    )
+                },
+            )
+        {
+            return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                ClientException {
+                    message: Some(message.to_string()),
                 },
             )
             .into());
