@@ -671,9 +671,9 @@ async fn the_shared_members_carry_the_one_published_wording() {
         let secret = &read["AuthenticationConfiguration"]["SecretArn"];
         assert_eq!(
             secret.get("DisplayName").and_then(Value::as_str),
-            Some("AWS Secret Manager ARN"),
-            "case {connection_type}: the stored secret is labelled as the ARN of a secret of \
-             this cloud's secret manager, got {secret}"
+            Some("AWS Secret"),
+            "case {connection_type}: the stored secret is labelled by what the caller picks — a \
+             secret of this cloud — got {secret}"
         );
         assert_eq!(
             secret.get("Order").and_then(Value::as_i64),

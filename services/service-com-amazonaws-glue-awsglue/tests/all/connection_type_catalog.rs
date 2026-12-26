@@ -69,7 +69,7 @@ const CATALOG_ROWS: &[CatalogRow] = &[
     CatalogRow {
         connection_type: "SERVICENOW",
         source: "ServiceNow",
-        authentication_types: &["BASIC", "OAUTH2"],
+        authentication_types: &["OAUTH2", "BASIC"],
     },
     CatalogRow {
         connection_type: "DATADOG",
@@ -321,7 +321,9 @@ async fn an_oauth2_connection_type_is_described_with_the_oauth2_property_descrip
     for (connection_type, token_url, authorization_code_url, token_url_required) in [
         ("ADOBEANALYTICS", "USER_INPUT", "READ_ONLY", true),
         ("SALESFORCE", "USER_INPUT", "USER_INPUT", false),
-        ("SERVICENOW", "READ_ONLY", "READ_ONLY", false),
+        // The instance serves both endpoints of the exchange itself, so its own catalog
+        // records that the create writes each of them.
+        ("SERVICENOW", "USER_INPUT", "USER_INPUT", true),
     ] {
         let case = connection_type;
         let body = describe(&router, connection_type).await;

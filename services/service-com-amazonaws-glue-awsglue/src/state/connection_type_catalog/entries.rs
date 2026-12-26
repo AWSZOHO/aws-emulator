@@ -62,6 +62,10 @@ const OAUTH2_OR_API_TOKEN: &[&str] = &[AUTHENTICATION_TYPE_OAUTH2, AUTHENTICATIO
 /// A connector reached either with an account's own credentials or through the vendor's
 /// OAuth2 authorization server.
 const BASIC_OR_OAUTH2: &[&str] = &[AUTHENTICATION_TYPE_BASIC, AUTHENTICATION_TYPE_OAUTH2];
+/// The same pair, as a connector whose catalog publishes the vendor's authorization server
+/// FIRST records it: the order the types are published in is the connector's own, so it is
+/// recorded per row like everything else of that row rather than derived from the pair.
+const OAUTH2_OR_BASIC: &[&str] = &[AUTHENTICATION_TYPE_OAUTH2, AUTHENTICATION_TYPE_BASIC];
 /// A connector reached with an account's user name and password, or with an API key pair
 /// supplied the same way.
 const BASIC_ONLY: &[&str] = &[AUTHENTICATION_TYPE_BASIC];
@@ -371,11 +375,13 @@ const CATALOGUED_CONNECTORS: &[ConnectionTypeEntry] = &[
         SPARK,
     ),
     entry(
+        // Recorded: the platform publishes the vendor's own authorization server FIRST and the
+        // instance's own user name and password after it.
         "SERVICENOW",
         ConnectionFamily::RestSource,
         "SERVICENOW",
         SAAS,
-        BASIC_OR_OAUTH2,
+        OAUTH2_OR_BASIC,
         READ_ONLY,
         SPARK,
     ),

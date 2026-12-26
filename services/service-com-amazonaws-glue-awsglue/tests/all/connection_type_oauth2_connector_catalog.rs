@@ -58,8 +58,9 @@ const CLIENT_CREDENTIALS: &str = "CLIENT_CREDENTIALS";
 
 /// The descriptors of the OAuth2 configuration whose requiredness is decided by the GRANT the
 /// connection is authorized by: the authorization-code leg's own values, the scopes and the
-/// prompt the provider shows, and the client application a create presents — each due of a
-/// create that states the connector's grant and of no other.
+/// prompt the provider shows, the client application a create presents, and the tokens the
+/// provider's own token endpoint returns — each due of a create that states the connector's
+/// grant and of no other.
 const CONDITIONAL_ON_THE_GRANT: &[&str] = &[
     "AuthorizationCodeUrl",
     "AuthorizationCode",
@@ -70,6 +71,8 @@ const CONDITIONAL_ON_THE_GRANT: &[&str] = &[
     "UserManagedClientApplicationClientSecret",
     "USER_MANAGED_CLIENT_APPLICATION_CLIENT_SECRET",
     "AWSManagedClientApplicationReference",
+    "ACCESS_TOKEN",
+    "REFRESH_TOKEN",
 ];
 
 /// The grants a descriptor states it is required for, as the answer carries them.
@@ -160,19 +163,22 @@ async fn a_conditional_oauth2_credential_names_the_connectors_own_grant() {
                 row.connection_type
             );
         }
-        // A credential that IS a grant's own token is due of that grant whichever connector
-        // carries it, because the condition names the token rather than the connector.
-        for (key, token_grant) in [
-            ("REFRESH_TOKEN", "REFRESH_TOKEN"),
-            ("JWT_TOKEN", "JWT_BEARER"),
-        ] {
-            let descriptor = &oauth2[key];
-            assert_eq!(
-                grants_required_for(descriptor),
-                vec![token_grant.to_string()],
-                "case {case:?}: {key} is due of the {token_grant} grant, got {descriptor}"
-            );
-        }
+        // The refresh token comes back from the SAME exchange the access token does, so it is
+        // due of the creates that state the grant that exchange uses — this connector's own
+        // grant. A token the CALLER presents instead of running that exchange is due of the
+        // grant that presents it, whichever connector carries it.
+        assert_eq!(
+            grants_required_for(&oauth2["REFRESH_TOKEN"]),
+            vec![grant.to_string()],
+            "case {case:?}: REFRESH_TOKEN is due of a create that states {grant}, got {}",
+            oauth2["REFRESH_TOKEN"]
+        );
+        assert_eq!(
+            grants_required_for(&oauth2["JWT_TOKEN"]),
+            vec!["JWT_BEARER".to_string()],
+            "case {case:?}: JWT_TOKEN is due of the JWT_BEARER grant, got {}",
+            oauth2["JWT_TOKEN"]
+        );
         // And the provider's token endpoint is addressed by every grant the type admits, which
         // for a connector whose catalog records its own grant is that grant alone.
         let admitted_grants: Vec<String> = oauth2["OAuth2GrantType"]["AllowedValues"]

@@ -392,22 +392,23 @@ async fn each_published_connector_answers_the_data_its_own_catalog_records() {
     }
 }
 
-/// What a published endpoint answers about the value it takes: an address the catalog
-/// publishes is the SERVICE's own to supply, so it is answered as the value the property takes
-/// when a create states none and with no form for a caller to match — there is nothing for a
-/// caller to write. An endpoint the catalog publishes no address for is the tenant's own, so
-/// the create writes it and the form its value takes is published instead.
+/// What a published endpoint answers about the value it takes: an address the catalog records
+/// as the SERVICE's own to supply is answered as the value the property takes when a create
+/// states none and with no form for a caller to match — there is nothing for a caller to
+/// write. An endpoint the catalog publishes no address for is the tenant's own, so the create
+/// writes it and the form its value takes is published instead. WHICH of the two a connector's
+/// endpoint is, is recorded per connector: an address served by the tenant's own instance is
+/// written by the create even where the catalog publishes what it looks like.
 #[tokio::test]
 async fn a_published_endpoint_answers_the_form_its_value_takes() {
     let router = emulator();
 
-    // (the type, the endpoint member, whether the catalog publishes the address itself,
-    // whether it writes that address out in full)
+    // (the type, the endpoint member, whether the catalog records the address as the service's
+    // own to supply, whether it writes that address out in full)
     let rows = [
         ("ZOOM", "AuthorizationCodeUrl", true, true),
         ("ZOOM", "TokenUrl", true, true),
         ("HUBSPOT", "AuthorizationCodeUrl", true, true),
-        ("SERVICENOW", "TokenUrl", true, false),
         ("SALESFORCEMARKETINGCLOUD", "AuthorizationCodeUrl", true, false),
         // The endpoints the catalog publishes no address for: the workspace's own and the
         // subscription's own, each written by the create and matched against the form the

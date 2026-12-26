@@ -139,10 +139,11 @@ struct Row {
     /// Whether the type takes credentials of its own at all, i.e. whether the read carries
     /// any credential map: a type reached with the caller's own identity takes none.
     credentials: bool,
-    /// Whether this connector's own catalog publishes the address of its provider's token
-    /// endpoint, which is what decides who supplies that value: the service where it publishes
-    /// one, and the create where it publishes none.
-    token_endpoint_published: bool,
+    /// Whether this connector's own catalog records the address of its provider's token
+    /// endpoint as the SERVICE's own to supply, which is what decides who supplies that value:
+    /// the service where the row records that, and the create where the endpoint is the
+    /// tenant's own — whether the catalog writes out what such an address looks like or not.
+    token_endpoint_supplied_by_the_service: bool,
 }
 
 /// One row per shape of credential set, over types reached in different ways.
@@ -152,35 +153,44 @@ const ROWS: &[Row] = &[
         connection_type: "ADOBEANALYTICS",
         oauth2: true,
         credentials: true,
-        token_endpoint_published: false,
+        token_endpoint_supplied_by_the_service: false,
     },
     Row {
         case: "a shipped SaaS connector taking an account's credentials beside OAuth2",
         connection_type: "SERVICENOW",
         oauth2: true,
         credentials: true,
-        token_endpoint_published: true,
+        // The instance serves its own token endpoint, so its row records that the create
+        // writes the address even though the catalog writes out what one looks like.
+        token_endpoint_supplied_by_the_service: false,
     },
     Row {
         case: "a record stream reached by a driver, three credential kinds and no OAuth2",
         connection_type: "KAFKA",
         oauth2: false,
         credentials: true,
-        token_endpoint_published: false,
+        token_endpoint_supplied_by_the_service: false,
+    },
+    Row {
+        case: "a connector whose provider runs one token endpoint for everyone",
+        connection_type: "ZOOM",
+        oauth2: true,
+        credentials: true,
+        token_endpoint_supplied_by_the_service: true,
     },
     Row {
         case: "a vendor token, one credential kind of its own",
         connection_type: "DATADOG",
         oauth2: false,
         credentials: true,
-        token_endpoint_published: false,
+        token_endpoint_supplied_by_the_service: false,
     },
     Row {
         case: "an Amazon Web Services service reached as the caller",
         connection_type: "TIMESTREAM",
         oauth2: false,
         credentials: false,
-        token_endpoint_published: false,
+        token_endpoint_supplied_by_the_service: false,
     },
 ];
 
@@ -321,11 +331,13 @@ async fn a_credential_one_grant_calls_for_names_the_grants_it_is_required_for() 
                  {descriptor}"
             );
         }
-        // All four are stated within the authorization exchange rather than of every create,
-        // so none of them is published as required: what a create that states the
-        // authorization-code grant has to supply is the condition each of them names.
+        // The values the exchange itself yields are stated within it rather than of every
+        // create, so none of them is published as required: what a create that states the
+        // authorization-code grant has to supply is the condition each of them names. Whether
+        // the ADDRESS of the authorization server is due of every create is the connector's
+        // own to record — an endpoint the tenant's own instance serves is written by every
+        // create of such a connection ([`CONNECTOR_PROFILES`]).
         for key in [
-            "AuthorizationCodeUrl",
             "AuthorizationCode",
             "Scope",
             "Prompt",
@@ -398,7 +410,7 @@ async fn a_credential_one_grant_calls_for_names_the_grants_it_is_required_for() 
                 .unwrap_or_default(),
             "case {case:?}: the token URL is due of the grants this type admits, got {token_url}"
         );
-        let published_endpoints = row.token_endpoint_published;
+        let published_endpoints = row.token_endpoint_supplied_by_the_service;
         assert_eq!(
             token_url.get("Required").and_then(Value::as_bool),
             Some(!published_endpoints),
@@ -572,7 +584,7 @@ async fn the_oauth2_descriptors_of_a_shipped_connector_are_the_expected_set() {
     // none for, whose caller writes it instead — each row stating how that endpoint's own
     // address is supplied, since the catalog records that per connector.
     for (connection_type, token_url_supplied_by) in
-        [("SERVICENOW", READ_ONLY), ("ADOBEANALYTICS", "USER_INPUT")]
+        [("ZOOM", READ_ONLY), ("ADOBEANALYTICS", "USER_INPUT")]
     {
         let case = connection_type;
         let read = describe(&router, connection_type).await;

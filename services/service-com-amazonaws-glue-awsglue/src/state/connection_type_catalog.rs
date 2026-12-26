@@ -1433,10 +1433,11 @@ pub fn regex_validation(pattern: &str, description: &str) -> Validation {
 const SECRET_ARN_DESCRIPTION: &str = "Choose a secret from AWS Secrets Manager. AWS secrets \
                                       eliminate hardcoding sensitive information.";
 
-/// The label of the `SecretArn` property: what the value IS rather than the words of its
-/// own name — the ARN of a secret of this cloud's own secret manager, which is what the caller
-/// picks and what the published form of the value requires ([`SECRET_ARN_PATTERN`]).
-const SECRET_ARN_DISPLAY_NAME: &str = "AWS Secret Manager ARN";
+/// The label of the `SecretArn` property: what the caller PICKS rather than the words of the
+/// key's own name — a secret of this cloud, the ARN of which is the form the value takes
+/// ([`SECRET_ARN_PATTERN`]). The label names the thing chosen, not the shape of its
+/// identifier, so it is shorter than the key and than the form.
+const SECRET_ARN_DISPLAY_NAME: &str = "AWS Secret";
 
 /// The position the catalog presents the stored secret at within the authentication
 /// configuration: after the authentication type a connection is created with and the
@@ -1783,11 +1784,13 @@ fn oauth2_properties(profile: Option<&ConnectorProfile>) -> HashMap<String, Prop
         ),
         // The scopes a create states for the token, which the authorization exchange asks
         // the provider for: the same value the structural `Scope` descriptor publishes, and
-        // asked for at the same phase, but stated by the caller and stated of every create of
-        // an OAuth2 connection.
+        // asked for at the same phase. The connector is what publishes the access its own token
+        // is asked for, so a create that states none is authorized for the published scopes
+        // just the same — which is what makes the key one the caller MAY state rather than one
+        // every create of an OAuth2 connection has to.
         supplied_at(
             labelled(
-                required_input("OAuthScopes", OAUTH_SCOPES_DESCRIPTION),
+                optional_input("OAuthScopes", OAUTH_SCOPES_DESCRIPTION),
                 OAUTH_SCOPES_CREATE_DISPLAY_NAME,
             ),
             PHASE_AUTHENTICATION,
@@ -1808,9 +1811,14 @@ fn oauth2_properties(profile: Option<&ConnectorProfile>) -> HashMap<String, Prop
             optional_secret("ACCESS_TOKEN", ACCESS_TOKEN_DESCRIPTION),
             &connector_grants,
         ),
+        // The refresh token comes back from the SAME exchange the access token does — the
+        // provider's token endpoint returns the pair — so it is due of the creates that state
+        // the grant that exchange uses, which is this connector's own grant and not the grant
+        // the token is later PRESENTED under. Naming the presenting grant would report the
+        // token as due of creates a connector admitting one grant cannot make at all.
         required_for_grants(
             optional_secret("REFRESH_TOKEN", REFRESH_TOKEN_DESCRIPTION),
-            &[OAUTH2_GRANT_REFRESH_TOKEN],
+            &connector_grants,
         ),
         required_for_grants(
             optional_secret("JWT_TOKEN", JWT_TOKEN_DESCRIPTION),

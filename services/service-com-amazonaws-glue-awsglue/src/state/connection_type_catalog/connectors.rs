@@ -1016,7 +1016,11 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
             .documented(),
         ])
         .options(&[
-            api_version("Select the Salesforce API version.").required(),
+            api_version("Select the Salesforce API version.")
+                .required()
+                .admitting(SALESFORCE_API_VERSIONS)
+                .defaulting_to(SALESFORCE_DEFAULT_API_VERSION)
+                .scoped_to(&[DATA_OPERATION_READ]),
             PropertySpec::new(
                 "TRANSFER_MODE",
                 "Select the Salesforce API the records are transferred through.",
@@ -1046,6 +1050,18 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         ])
         .authorization_urls(SALESFORCE_AUTHORIZATION_URLS)
         .token_urls(SALESFORCE_TOKEN_URLS)
+        // The caller PICKS which of the provider's authorization servers the connection is
+        // authorized against, so the address is one it writes on the create — and an address
+        // the caller writes is published with the form that provider's own endpoint is written
+        // in, which is what a client matches the value it is about to send against.
+        .oauth2(&[
+            PropertySpec::new("AuthorizationCodeUrl", AUTHORIZATION_CODE_URL_DESCRIPTION)
+                .supplied_at_connection_creation()
+                .matching(
+                    SALESFORCE_AUTHORIZATION_URL_PATTERN,
+                    "Entry must be a valid Salesforce auth code url",
+                ),
+        ])
         .asking_for("api refresh_token offline_access"),
     profile("SALESFORCEPARDOT")
         .properties(&[
@@ -1086,16 +1102,16 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         // The provider runs one token endpoint per TENANT, on that tenant's own subdomain, so
         // the address is the caller's to write when the connection is created and its value is
         // matched against the form a Marketing Cloud token endpoint is written in.
-        .oauth2(&[PropertySpec::new(
-            "TokenUrl",
-            "SalesforceMarketingCloud token URL.",
-        )
-        .required()
-        .supplied_at_connection_creation()
-        .matching(
-            MARKETING_CLOUD_TOKEN_URL_PATTERN,
-            "entry must be in valid salesforce marketing cloud token url",
-        )]),
+        .oauth2(&[
+            PropertySpec::new("TokenUrl", "SalesforceMarketingCloud token URL.")
+                .required()
+                .supplied_at_connection_creation()
+                .matching(
+                    MARKETING_CLOUD_TOKEN_URL_PATTERN,
+                    "entry must be in valid salesforce marketing cloud token url",
+                ),
+            SALESFORCE_PROMPT,
+        ]),
     profile("SALESFORCECOMMERCECLOUD")
         // The provider authorizes the client APPLICATION of the realm rather than a user, so
         // the grant its token is obtained by is the client-credentials one and the credentials
@@ -1135,17 +1151,17 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         // The provider issues the realm's tokens at ONE endpoint of its own, which the catalog
         // publishes as the value the property takes when a create states none and matches the
         // value against that endpoint's own address.
-        .oauth2(&[PropertySpec::new(
-            "TokenUrl",
-            "SalesforceCommerceCloud token URL.",
-        )
-        .required()
-        .supplied_at_connection_creation()
-        .defaulting_to(COMMERCE_CLOUD_TOKEN_URL)
-        .matching(
-            COMMERCE_CLOUD_TOKEN_URL_PATTERN,
-            "entry must be in valid salesforce commerce cloud token url",
-        )]),
+        .oauth2(&[
+            PropertySpec::new("TokenUrl", "SalesforceCommerceCloud token URL.")
+                .required()
+                .supplied_at_connection_creation()
+                .defaulting_to(COMMERCE_CLOUD_TOKEN_URL)
+                .matching(
+                    COMMERCE_CLOUD_TOKEN_URL_PATTERN,
+                    "Entry must be a valid Salesforce Commerce Cloud token url",
+                ),
+            SALESFORCE_PROMPT,
+        ]),
     profile("FACEBOOKADS")
         .options(&[api_version("Select the Facebook Ads API version.")
             .required()
@@ -1472,12 +1488,30 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
                 "The URL of the ServiceNow instance this connection reads.",
             )
             .required()
+            .defaulting_to(SERVICENOW_INSTANCE_URL)
             .matching(ENDPOINT_URL_PATTERN, URL_VALIDATION_DESCRIPTION),
             PropertySpec::new(
                 SUBDOMAIN,
                 "The subdomain of the ServiceNow instance this connection reads.",
             )
             .required(),
+        ])
+        // What the platform calls the halves of an account's own credential, and what each of
+        // them is on a ServiceNow instance: the user the connection reads the instance as,
+        // rather than "the data source" every family states.
+        .basic_credentials(&[
+            PropertySpec::new(
+                USERNAME_PROPERTY,
+                "The user of the ServiceNow instance this connection reads it as.",
+            )
+            .required()
+            .credential(),
+            PropertySpec::new(
+                PASSWORD_PROPERTY,
+                "The password of that ServiceNow user.",
+            )
+            .required()
+            .credential(),
         ])
         .authorization_urls(&[described_value(
             "https://{INSTANCE_URL}/oauth_auth.do",
@@ -1486,7 +1520,28 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         .token_urls(&[described_value(
             "https://{INSTANCE_URL}/oauth_token.do",
             "ServiceNow token URL.",
-        )]),
+        )])
+        // Both endpoints of the exchange are served by the INSTANCE itself, so the caller
+        // writes each of them when the connection is created and no connection of this type is
+        // authorized without them: the published address is what the property takes when a
+        // create states none, and the form is the one an endpoint of such an instance is
+        // written in.
+        .oauth2(&[
+            PropertySpec::new("AuthorizationCodeUrl", AUTHORIZATION_CODE_URL_DESCRIPTION)
+                .required()
+                .supplied_at_connection_creation()
+                .matching(
+                    SERVICENOW_AUTHORIZATION_URL_PATTERN,
+                    "Entry must be a valid ServiceNow auth code url",
+                ),
+            PropertySpec::new("TokenUrl", TOKEN_URL_DESCRIPTION)
+                .required()
+                .supplied_at_connection_creation()
+                .matching(
+                    SERVICENOW_TOKEN_URL_PATTERN,
+                    "Entry must be a valid ServiceNow token url",
+                ),
+        ]),
     // The marketing automation product whose REST API is addressed on the account's own
     // Munchkin-identified endpoint: the account id is what both the provider's token endpoint
     // and the API itself are addressed by, so the catalog publishes it as a create property
@@ -1937,7 +1992,16 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
             INSTANCE_URL,
             "The URL of the WooCommerce store this connection reads.",
         )
-        .required()])
+        .required()
+        .matching(ENDPOINT_URL_PATTERN, URL_VALIDATION_DESCRIPTION)])
+        .options(&[
+            api_version("Select the WooCommerce REST API version.")
+                .required()
+                .admitting(WOOCOMMERCE_API_VERSIONS)
+                .defaulting_to(WOOCOMMERCE_DEFAULT_API_VERSION)
+                .scoped_to(&[DATA_OPERATION_READ]),
+            entity_name("The resource of the WooCommerce REST API a job reads."),
+        ])
         .credentials(&[
             PropertySpec::new(
                 "consumerKey",
@@ -2559,6 +2623,65 @@ const SALESFORCE_TOKEN_URLS: &[PublishedValue] = &[
     )
     .named(SANDBOX_ENVIRONMENT),
 ];
+
+/// The form an address of the Salesforce authorization server is written in: the authorize
+/// endpoint of either environment of the product and no other address. See
+/// [`PAYPAL_TOKEN_URL_PATTERN`](super::PAYPAL_TOKEN_URL_PATTERN) for the rule a connector's
+/// own published form follows.
+const SALESFORCE_AUTHORIZATION_URL_PATTERN: &str =
+    r"^https:\/\/(login|test)\.salesforce\.com\/services\/oauth2\/authorize$";
+
+/// The versions of the Salesforce REST API this connector reads an entity through, each under
+/// the release of that API it names.
+///
+/// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]).
+const SALESFORCE_API_VERSIONS: &[PublishedValue] = &[
+    described_value("v60.0", "The v60.0 release of the Salesforce REST API."),
+    described_value("v61.0", "The v61.0 release of the Salesforce REST API."),
+    described_value("v62.0", "The v62.0 release of the Salesforce REST API."),
+];
+
+/// The version of that API a read goes through unless a job states another; see
+/// [`SALESFORCE_API_VERSIONS`].
+const SALESFORCE_DEFAULT_API_VERSION: &str = "v60.0";
+
+/// What the authorization servers of the Salesforce products prompt the user for when the user
+/// is sent to one, as those connectors publish it: the provider is asked to show its logon
+/// screen, so the value the property takes is that provider's own `login` prompt. Published as
+/// a value the SERVICE supplies and the caller reads, in the exchange that uses it, which is
+/// what the shared descriptor of the member already states.
+const SALESFORCE_PROMPT: PropertySpec = PropertySpec::new("Prompt", PROMPT_DESCRIPTION)
+    .published()
+    .supplied_at_authentication()
+    .defaulting_to("login");
+
+/// The address a ServiceNow instance serves its own OAuth2 endpoints on, as the catalog
+/// publishes the value the instance's own address takes: the host of the instance, addressed
+/// by the subdomain the account's own tenant is served under.
+const SERVICENOW_INSTANCE_URL: &str = "https://{SUBDOMAIN}.service-now.com";
+
+/// The form the authorize endpoint of such an instance is written in; see
+/// [`PAYPAL_TOKEN_URL_PATTERN`](super::PAYPAL_TOKEN_URL_PATTERN).
+const SERVICENOW_AUTHORIZATION_URL_PATTERN: &str =
+    r"^https:\/\/[a-zA-Z0-9-]+\.service-now\.com\/oauth_auth\.do$";
+
+/// The form its token endpoint is written in; see [`SERVICENOW_AUTHORIZATION_URL_PATTERN`].
+const SERVICENOW_TOKEN_URL_PATTERN: &str =
+    r"^https:\/\/[a-zA-Z0-9-]+\.service-now\.com\/oauth_token\.do$";
+
+/// The versions of the WooCommerce REST API this connector reads a resource through, each
+/// under the release of that API it names.
+///
+/// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]).
+const WOOCOMMERCE_API_VERSIONS: &[PublishedValue] = &[
+    described_value("v1", "The v1 release of the WooCommerce REST API."),
+    described_value("v2", "The v2 release of the WooCommerce REST API."),
+    described_value("v3", "The v3 release of the WooCommerce REST API."),
+];
+
+/// The version of that API a read goes through unless a job states another; see
+/// [`WOOCOMMERCE_API_VERSIONS`].
+const WOOCOMMERCE_DEFAULT_API_VERSION: &str = "v3";
 
 /// The address of the PayPal token endpoint, one per environment of the product, each under
 /// the label of the environment it issues tokens for ([`PRODUCTION_ENVIRONMENT`]).
