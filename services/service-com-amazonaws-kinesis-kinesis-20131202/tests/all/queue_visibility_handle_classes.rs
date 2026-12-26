@@ -570,10 +570,12 @@ async fn a_dead_letter_visibility_update_tells_the_same_two_faults_apart() {
 }
 
 /// RULE: every clause of the `QueueARN` grammar a handler of the record surface refuses an
-/// identifier by states the parameter and the requirement the value broke, and the clause decides
+/// identifier by states the parameter and the requirement the value broke, and the VALUE decides
 /// whether the sentence reproduces the submitted identifier: the clause faulting the queue NAME the
-/// ARN carries reproduces it, and every clause faulting a segment of the ARN's structure — a segment
-/// absent, or carrying what no queue ARN of this service carries — withholds it.
+/// ARN carries reproduces it while that name is within the length a name of this service may be,
+/// and every clause faulting a segment of the ARN's structure — a segment absent, or carrying what
+/// no queue ARN of this service carries — withholds it, as does the name clause over a name past
+/// that length, which is no name to quote back.
 ///
 /// The rows sit at the member's published `@length` bound and one past it (where the request
 /// boundary answers the length clause) and span the clauses a shorter identifier breaks.
@@ -644,7 +646,11 @@ async fn every_queue_arn_clause_states_its_own_form_of_the_refusal() {
             code, INVALID_ARGUMENT_EXCEPTION,
             "case {case:?}: expected {INVALID_ARGUMENT_EXCEPTION}, got {code:?} in {response}"
         );
-        let quotes_value = clause == "queue name contains invalid characters.";
+        // The clause faulting the queue NAME reproduces the submitted identifier, except over a
+        // name past the length a name of this service may be — the padded rows — which carries no
+        // name to quote back.
+        let quotes_value = clause == "queue name contains invalid characters."
+            && !row.starts_with("a queue name padded");
         let expected = if quotes_value {
             format!("Value {identifier} for parameter QueueARN is invalid. Reason: {clause}")
         } else {

@@ -118,24 +118,11 @@ pub struct ServiceRecord {
     /// The member's doc: "For create service requests, when no value is specified for
     /// AvailabilityZoneRebalancing, Amazon ECS defaults the value to ENABLED. For update
     /// service requests, when no value is specified ... Amazon ECS defaults to the existing
-    /// service's AvailabilityZoneRebalancing value. If the service never had an
-    /// AvailabilityZoneRebalancing value set, Amazon ECS treats this as DISABLED."
+    /// service's AvailabilityZoneRebalancing value."
     ///
     /// The create resolves the value every report of the service renders, and an update that
-    /// names none leaves it standing when a REQUEST set it
-    /// ([`Self::az_rebalancing_set_by_request`], [`az_rebalancing_after_update`]).
+    /// names none leaves it standing ([`az_rebalancing_after_update`]).
     pub availability_zone_rebalancing: String,
-    /// Whether a REQUEST ever named a value for [`Self::availability_zone_rebalancing`], which
-    /// is what the closing sentence of that member's update default turns on: "If the service
-    /// never had an AvailabilityZoneRebalancing value set, Amazon ECS treats this as
-    /// DISABLED."
-    ///
-    /// A service whose create named no value is reported with the create's own default and
-    /// still never had a value SET, so the next update that names none settles it at the off
-    /// position rather than leaving that default standing
-    /// ([`az_rebalancing_after_update`]). Only a request writes it: `true` from a create that
-    /// named a value, and from the first update that names one.
-    pub availability_zone_rebalancing_set: bool,
     pub tags: Vec<Tag>,
     /// `Service$createdBy`: "The principal that created the service" — the authenticated
     /// caller of the request that created it, resolved by [`caller_identity_arn`].
@@ -437,15 +424,6 @@ impl ServiceRecord {
     /// Whether this service counts towards the cluster's `activeServicesCount`.
     pub fn is_active(&self) -> bool {
         self.status == SERVICE_ACTIVE
-    }
-
-    /// The `availabilityZoneRebalancing` a REQUEST set on this service, or `None` for a
-    /// service no request ever named one for — which is the "never had an
-    /// AvailabilityZoneRebalancing value set" an update that names none is weighed against
-    /// ([`az_rebalancing_after_update`]).
-    pub fn az_rebalancing_set_by_request(&self) -> Option<&str> {
-        self.availability_zone_rebalancing_set
-            .then_some(self.availability_zone_rebalancing.as_str())
     }
 
     /// Who manages this service (`Service$resourceManagementType`). Every service this

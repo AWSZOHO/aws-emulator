@@ -311,13 +311,17 @@ pub fn queue_arn_value_refusal(arn: &str) -> Option<String> {
 /// between "Value" and "for parameter"
 /// (`service_common::validation_message::parameter_value_refusal`), one stating the same sentence
 /// without it (`…::withheld_parameter_value_refusal`) — and which form a refusal takes is a fact
-/// of the CLAUSE rather than of the operation, the layer or the request: a clause faulting the
+/// of the VALUE rather than of the operation, the layer or the request: a clause faulting the
 /// queue NAME the ARN carries, the one part of the value the caller supplied as a name of a
 /// resource, reproduces the ARN as submitted, so a caller that sent several identifiers reads
 /// which one it was; a clause faulting the ARN's STRUCTURE — a segment of the grammar that is
 /// absent, or that carries something no queue ARN of this service carries — names the parameter
 /// and the requirement alone, because the fault is that the value could not be read as an
-/// identifier at all and no segment of it is the thing to quote.
+/// identifier at all and no segment of it is the thing to quote. A name PAST the length a name
+/// of this service may be ([`MAX_RESOURCE_NAME_LENGTH`]) is the second case rather than the
+/// first: the value is longer than any identifier this service could hold, so there is no name
+/// in it to quote back, and the recorded refusals of such a value state the sentence without
+/// one — exactly as the sibling clause for a value past the member's own `@length` does.
 struct QueueArnDefect {
     /// The clause naming the part of the grammar the value broke.
     clause: String,
@@ -341,6 +345,13 @@ impl QueueArnDefect {
             clause: clause.into(),
             quotes_value: true,
         }
+    }
+
+    /// The same clause as [`Self::in_the_queue_name`] over a name past the length a name of
+    /// this service may be, which the sentence states with the submitted value WITHHELD: a
+    /// value that long carries no name this service could hold, so none of it is quoted back.
+    fn past_the_queue_name_length(clause: impl Into<String>) -> Self {
+        Self::structural(clause)
     }
 
     /// The sentence this defect is stated in for the submitted `arn`.
@@ -393,9 +404,10 @@ pub const QUEUE_ARN_PARAMETER: &str = "QueueARN";
 /// ([`queue_arn_value_refusal`]): every other part of the grammar is about the value alone and is
 /// read the same way there.
 ///
-/// Each clause carries the form its sentence takes ([`QueueArnDefect`]): the one clause that faults
+/// Each clause carries the form its sentence takes ([`QueueArnDefect`]): the clause that faults
 /// the queue NAME the ARN carries reproduces the submitted value, every clause that faults a
-/// segment of the ARN's structure withholds it.
+/// segment of the ARN's structure withholds it, and so does that name clause over a value whose
+/// name is past the length a name of this service may be.
 fn queue_arn_reason(request_region: Option<&str>, arn: &str) -> Option<QueueArnDefect> {
     let mut segments = arn.splitn(ARN_COMPONENTS, ':');
     let (
@@ -436,6 +448,14 @@ fn queue_arn_reason(request_region: Option<&str>, arn: &str) -> Option<QueueArnD
     }
     if name.is_empty() {
         return Some(QueueArnDefect::structural(MISSING_QUEUE_NAME_REASON));
+    }
+    // The charset and the length a name is modelled with are ONE requirement on the name, so
+    // both are stated in the same clause — but a name past the length is a value too long to
+    // carry a name at all, so its sentence withholds it ([`QueueArnDefect`]).
+    if name.len() > MAX_RESOURCE_NAME_LENGTH {
+        return Some(QueueArnDefect::past_the_queue_name_length(
+            QUEUE_NAME_CHARACTERS_REASON,
+        ));
     }
     if !is_resource_name(name) {
         return Some(QueueArnDefect::in_the_queue_name(
@@ -869,8 +889,10 @@ mod tests {
                 Some("queue name contains invalid characters."),
             ),
             (
-                // What an ARN padded out to the member's own `@length` of 2048 carries: the
-                // charset and the length are one requirement on a name, so both read alike.
+                // What an ARN padded out to the member's own `@length` of 2048 carries: a name
+                // past the length a name may be, which breaks the same requirement on the name
+                // and so earns the same clause — stated without the submitted value, which
+                // carries no name of this service to quote back (RECORDED).
                 "a queue name padded past the length a name may be",
                 format!(
                     "arn:aws:kinesis:us-west-2:{}:queue/{}",
@@ -882,9 +904,13 @@ mod tests {
         ];
         for (case, arn, reason) in cases {
             let refusal = queue_arn_form_refusal("us-west-2", &arn);
+            // The queue-name clause reproduces the submitted value, except over a name past the
+            // length a name of this service may be, which it withholds.
+            let quotes_value = reason == Some("queue name contains invalid characters.")
+                && case != "a queue name padded past the length a name may be";
             let expected = reason.map(|reason| {
-                if reason == "queue name contains invalid characters." {
-                    // The one clause that faults the queue NAME the ARN carries, which the
+                if quotes_value {
+                    // The clause that faults the queue NAME the ARN carries, which the
                     // sentence reproduces the submitted value for.
                     format!("Value {arn} for parameter QueueARN is invalid. Reason: {reason}")
                 } else {
@@ -895,10 +921,9 @@ mod tests {
                 refusal, expected,
                 "case {case:?}: expected {expected:?}, got {refusal:?}"
             );
-            if let (Some(refusal), Some(reason)) = (refusal.as_deref(), reason) {
-                // A structural clause quotes no slice of the value at all, not merely not the
-                // whole of it.
-                let quotes_value = reason == "queue name contains invalid characters.";
+            if let Some(refusal) = refusal.as_deref() {
+                // A clause that withholds the value quotes no slice of it at all, not merely
+                // not the whole of it.
                 assert_eq!(
                     refusal.contains(arn.as_str()),
                     quotes_value,
@@ -1010,7 +1035,12 @@ mod tests {
         for (case, arn, reason) in cases {
             for request_region in ["us-east-1", "us-west-2"] {
                 let refusal = queue_arn_form_refusal(request_region, &arn);
-                let expected = Some(if reason == "queue name contains invalid characters." {
+                // The queue-name clause reproduces the submitted ARN, and withholds it where
+                // the name it carries is past the length a name of this service may be: there
+                // is no name in such a value to quote back.
+                let quotes_value = reason == "queue name contains invalid characters."
+                    && case != "a name past the length a name may be";
+                let expected = Some(if quotes_value {
                     format!("Value {arn} for parameter QueueARN is invalid. Reason: {reason}")
                 } else {
                     format!("Value for parameter QueueARN is invalid. Reason: {reason}")

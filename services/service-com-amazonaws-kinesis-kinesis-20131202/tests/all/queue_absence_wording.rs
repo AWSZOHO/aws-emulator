@@ -419,7 +419,8 @@ async fn a_held_queue_earns_no_not_found_refusal_from_any_queue_operation() {
 /// never reaches a lookup: a handler of the record surface refuses it on its FORM, naming the
 /// part of the grammar it breaks — reproducing the submitted identifier for the clause that faults
 /// the queue NAME it carries, and quoting no part of it for every clause that faults a segment of
-/// the ARN's structure, where the value could not be read as an identifier at all.
+/// the ARN's structure, where the value could not be read as an identifier at all, or where the
+/// name it carries is past the length a name of this service may be and so is no name to quote.
 ///
 /// The rows include an identifier that is malformed AND of another Region, which is answered for
 /// the identifier: the Region the request reached is a requirement on the REQUEST, held to once
@@ -488,7 +489,10 @@ async fn a_malformed_queue_arn_is_refused_on_its_form() {
                 code, INVALID_ARGUMENT_EXCEPTION,
                 "case {case}: expected {INVALID_ARGUMENT_EXCEPTION}, got {code:?} in {response}"
             );
-            let quotes_value = reason == "queue name contains invalid characters.";
+            // The queue-name clause reproduces the submitted identifier, and withholds it where
+            // the name it carries is past the length a name of this service may be.
+            let quotes_value = reason == "queue name contains invalid characters."
+                && !row.contains("longer than a name");
             let expected = if quotes_value {
                 format!("Value {arn} for parameter QueueARN is invalid. Reason: {reason}")
             } else {

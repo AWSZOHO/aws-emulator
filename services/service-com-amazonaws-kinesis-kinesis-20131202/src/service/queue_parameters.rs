@@ -208,8 +208,8 @@ fn absent_parameter_refusal(parameter: &str) -> String {
 }
 
 /// The sentence for a `QueueARN` the member's own `@pattern` excludes: the part of the queue ARN
-/// grammar the value breaks, stated as the requirement it is, with the value withheld
-/// ([`crate::state::queue_arn_value_refusal`]).
+/// grammar the value breaks, stated as the requirement it is, in the form that clause's own
+/// sentence takes ([`crate::state::queue_arn_value_refusal`]).
 ///
 /// `None` for a value that breaks no part of that grammar — one this service could resolve a queue
 /// by in some region — which is left to the handler, the layer that knows the region the request

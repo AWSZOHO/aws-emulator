@@ -14,11 +14,12 @@
 //! > service never had an AvailabilityZoneRebalancing value set, Amazon ECS treats this as
 //! > DISABLED."
 //!
-//! So the create answers with the value it resolves, and an update that names none leaves the
-//! value a REQUEST set on the service standing — whatever else that update changes, the
-//! placement it states included: no later call recomputes a value a request set. A create that
-//! named none left no value SET, so the first update that names none settles such a service at
-//! the off position the closing sentence states.
+//! So the create answers with the value it resolves, and an update that names none defaults to
+//! the existing service's value, leaving it standing — whatever else that update changes, the
+//! placement it states included: no later call recomputes a value already resolved. The
+//! closing sentence's never-set case is a service from before the member existed, which no
+//! create of this emulator leaves behind, and the RECORDED updates of services whose create
+//! named none report the value the create resolved.
 //! `CreateService`,
 //! `DescribeServices`, `UpdateService`
 //! and `DeleteService` all answer with the same `Service` record, so all four report the one
@@ -69,8 +70,8 @@ struct Row {
     update_also: fn() -> Value,
     /// What the create, and the read taken before the update, must report.
     expect_created: &'static str,
-    /// What the update, the read after it and the delete must report: the value a REQUEST
-    /// set, the off position where none ever was, or the one this update named.
+    /// What the update, the read after it and the delete must report: the value the service
+    /// already carries, or the one this update named.
     expect_after_update: &'static str,}
 
 /// A row that states nothing beyond the members every row carries.
@@ -126,7 +127,7 @@ const ROWS: &[Row] = &[
         updated_with: None,
         update_also: desired_count,
         expect_created: ENABLED,
-        expect_after_update: DISABLED,
+        expect_after_update: ENABLED,
     },
     Row {
         case: "a create that names no value, the update stating a placement strategy",
@@ -135,7 +136,7 @@ const ROWS: &[Row] = &[
         updated_with: None,
         update_also: spread,
         expect_created: ENABLED,
-        expect_after_update: DISABLED,
+        expect_after_update: ENABLED,
     },
     Row {
         case: "a create that names no value, the update changing nothing but the deployment",
@@ -144,7 +145,7 @@ const ROWS: &[Row] = &[
         updated_with: None,
         update_also: deployment_configuration,
         expect_created: ENABLED,
-        expect_after_update: DISABLED,
+        expect_after_update: ENABLED,
     },
     Row {
         case: "a create that states where its tasks pack, moved onto another revision",

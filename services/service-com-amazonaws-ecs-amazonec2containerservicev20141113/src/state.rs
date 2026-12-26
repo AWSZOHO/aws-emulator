@@ -3092,10 +3092,8 @@ pub fn default_az_rebalancing(
 /// "For create service requests, when no value is specified for AvailabilityZoneRebalancing,
 /// Amazon ECS defaults the value to ENABLED" — a default the CREATE resolves for the record
 /// it writes, so every view of the service renders the same value and none substitutes a
-/// default of its own. A default is not a value a request SET, though
-/// ([`ServiceRecord::availability_zone_rebalancing_set`]): an update that names none resolves
-/// the member against what a request set, not against the default a create rendered
-/// ([`az_rebalancing_after_update`]).
+/// default of its own. That resolved value is the existing service's value from then on, which
+/// is what an update that names none defaults to ([`az_rebalancing_after_update`]).
 pub fn created_az_rebalancing(
     requested: Option<&str>,
     placement_constraints: &[PlacementConstraint],
@@ -3107,23 +3105,21 @@ pub fn created_az_rebalancing(
 }
 
 /// The `availabilityZoneRebalancing` an UPDATE leaves a service with: the value the request
-/// named, else the value a REQUEST set on the service, else the off position.
+/// named, else the value the service already carries.
 ///
 /// The member's own doc: "For update service requests, when no value is specified for
 /// AvailabilityZoneRebalancing, Amazon ECS defaults to the existing service's
 /// AvailabilityZoneRebalancing value. If the service never had an AvailabilityZoneRebalancing
-/// value set, Amazon ECS treats this as DISABLED." Both halves of that sentence are read off
-/// the record: `set_by_request` is the existing service's value for a service a request named
-/// one for ([`ServiceRecord::az_rebalancing_set_by_request`]), and `None` for a service that
-/// never had one set, which the update settles at [`AZ_REBALANCING_DISABLED`] — the create's
-/// own default ([`created_az_rebalancing`]) is what such a service is REPORTED with until an
-/// update is asked to resolve the member, not a value set on it. An update therefore never
-/// moves a value a request set: only a request that names one changes it.
-pub fn az_rebalancing_after_update(requested: Option<&str>, set_by_request: Option<&str>) -> String {
-    requested
-        .or(set_by_request)
-        .unwrap_or(AZ_REBALANCING_DISABLED)
-        .to_string()
+/// value set, Amazon ECS treats this as DISABLED." Every service this store holds HAS a value:
+/// the create resolves one for the record it writes ([`created_az_rebalancing`]), and that is
+/// the value every view of the service renders — so "the existing service's
+/// AvailabilityZoneRebalancing value" is always there to default to, and the closing
+/// sentence's never-set case, a service from before the member existed, cannot arise here. The
+/// RECORDED updates of services whose create named no value confirm which half applies: they
+/// report the value the create resolved rather than the off position. An update therefore
+/// never moves the member on its own; only a request that names a value changes it.
+pub fn az_rebalancing_after_update(requested: Option<&str>, carried: &str) -> String {
+    requested.unwrap_or(carried).to_string()
 }
 
 /// `maximumPercent` of a `REPLICA` service's deployment configuration when the request

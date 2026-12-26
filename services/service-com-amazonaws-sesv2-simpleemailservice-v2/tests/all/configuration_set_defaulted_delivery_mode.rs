@@ -3,19 +3,19 @@
 //! Which configuration sets a read reports `DeliveryOptions` for, and what is inside it.
 //!
 //! The rule under test, in one sentence: a read of a configuration set reports the
-//! `DeliveryOptions` structure ONLY for a set that carries a delivery configuration of its own
-//! — the structure is the delivery behaviour the set OVERRIDES, so a set no write configured
-//! delivery for overrides nothing, follows the account's delivery behaviour and is read back
-//! with no such member at all — and the structure a configured set does report states the
-//! members that write configured beside the shared-pool delivery mode the set is delivered
-//! under, which for a configuration that states none is the `ACCOUNT` value the member
-//! documents for exactly that case ("if you don't specify a value, the configuration set uses
-//! the shared pool delivery mode of your account").
+//! `DeliveryOptions` structure for EVERY set — a set that carries a delivery configuration of
+//! its own is read back with the members that configured it, and a set no write configured
+//! delivery for follows the account's delivery behaviour, which the read states as the
+//! shared-pool delivery mode alone (RECORDED: a set created naming no delivery object is read
+//! back with `DeliveryOptions` carrying that mode and no other member) — and the mode every
+//! read states for a configuration that names none is the `ACCOUNT` value the member documents
+//! for exactly that case ("if you don't specify a value, the configuration set uses the shared
+//! pool delivery mode of your account").
 //!
 //! What a set that DOES carry a delivery configuration reports, member for member and through
 //! each operation that writes one, is the sibling [`crate::configuration_set_reported_defaults`]
-//! and [`crate::configuration_set_option_writes`] suites' table; this one is about which sets
-//! report the structure at all and the mode every read of one states.
+//! and [`crate::configuration_set_option_writes`] suites' table; this one is about what a set
+//! that configured no delivery of its own reports and the mode every read of one states.
 //!
 //! Every case drives the real wire path — `MultiServiceRouter::dispatch` with this service
 //! registered — so what is asserted is the body an SESv2 client reads.
@@ -25,7 +25,7 @@
 //! one, created naming each of the other option objects instead, and written back to none by a
 //! `PutConfigurationSetDeliveryOptions` that states no member), with sets that DO state a
 //! delivery configuration created beside them — each member that may stand alone, and each
-//! value the mode's own enum declares — so a reader that invents the structure for a set that
+//! value the mode's own enum declares — so a reader that drops the structure for a set that
 //! configured nothing, one that loses it for a set that configured something, one that invents
 //! members inside it and one that overwrites a stated mode with the defaulted value all fail.
 
@@ -46,18 +46,19 @@ async fn create(ses: &Ses, case: &str, body: Value) {
     );
 }
 
-/// The `DeliveryOptions` the read of `set` reports, or `Value::Null` where it reports none.
+/// The `DeliveryOptions` the read of `set` reports.
 async fn reported(ses: &Ses, set: &str) -> Value {
     ses.get_set(set).await.member("DeliveryOptions")
 }
 
 #[tokio::test]
-async fn a_set_that_configured_no_delivery_is_read_back_with_no_delivery_object() {
+async fn a_set_that_configured_no_delivery_is_read_back_with_the_accounts_behaviour() {
     let ses = Ses::new();
 
     // (case, the create body, the delivery options to write afterwards when the row covers the
     // per-option write). None of these rows leaves the set carrying a delivery configuration of
-    // its own, so none of them reports the structure — whatever else the create configured.
+    // its own, so each reports the account's behaviour — the shared-pool delivery mode alone —
+    // whatever else the create configured.
     let rows: [(&str, Value, Option<Value>); 6] = [
         (
             "a create naming nothing but the name",
@@ -130,21 +131,22 @@ async fn a_set_that_configured_no_delivery_is_read_back_with_no_delivery_object(
         let answered = reported(&ses, set).await;
         assert_eq!(
             answered,
-            Value::Null,
-            "case {case:?}: a set that overrides no delivery behaviour must report no \
-             DeliveryOptions member, got {answered:?}"
+            reported_delivery_options(json!({})),
+            "case {case:?}: a set that overrides no delivery behaviour must report the \
+             account's own, got {answered:?}"
         );
         // A read reports the set without changing it, so the next read reports the same.
         let again = reported(&ses, set).await;
         assert_eq!(
             again,
-            Value::Null,
+            reported_delivery_options(json!({})),
             "case {case:?}: a read must leave the set as it was, got {again:?}"
         );
     }
 
     // Sets that DO state a delivery configuration, created beside them, report their own — so
-    // the rows above pin the absent member rather than a reader that reports nothing at all.
+    // the rows above pin the account's behaviour rather than a reader that reports one thing
+    // for every set.
     let mut stated: Vec<(String, Value)> = vec![
         ("delivering".to_string(), json!({"TlsPolicy": "REQUIRE"})),
         (
@@ -183,9 +185,98 @@ async fn a_set_that_configured_no_delivery_is_read_back_with_no_delivery_object(
         let answered = reported(&ses, set).await;
         assert_eq!(
             answered,
-            Value::Null,
+            reported_delivery_options(json!({})),
             "case {case:?}: another set's delivery configuration is not this one's, got \
              {answered:?}"
+        );
+    }
+}
+
+/// The names the rule is driven over: one character, the separators a set name may carry
+/// (`-` and `_`, the ones this service admits beside alphanumerics), a digits-only name, and
+/// one at the 64-character maximum a configuration set name may carry
+/// (`crate::state::MAX_CONFIGURATION_SET_NAME_LEN`, the bound this service refuses a longer
+/// name on) — the structure a read reports does not depend on any of it.
+const NAMES: &[&str] = &[
+    "a",
+    "delivery-reported_set-1",
+    "20261227",
+    "a-configuration-set-name-long-enough-to-sit-at-the-wire-limit-64",
+];
+
+/// RULE: `DeliveryOptions` is reported by a read of EVERY configuration set, whatever its name
+/// and whatever stage of its life it is read at — before anything configured delivery (the
+/// account's behaviour: the shared-pool delivery mode alone), after a write configured members
+/// of its own (those members, beside the mode), and after a write reset it to none (the
+/// account's behaviour again).
+///
+/// Driven once per name, so the structure cannot be reported for one set and dropped for
+/// another, and the members asserted at each stage are read back through `GetConfigurationSet`
+/// rather than taken from the write's own answer.
+#[tokio::test]
+async fn every_configuration_set_reports_delivery_options_at_every_stage_of_its_life() {
+    let ses = Ses::new();
+
+    for name in NAMES {
+        let case = format!("ConfigurationSetName={name:?}");
+        create(&ses, &case, json!({"ConfigurationSetName": name})).await;
+
+        // Nothing configured delivery for it yet: the set follows the account.
+        let fresh = reported(&ses, name).await;
+        assert_eq!(
+            fresh,
+            reported_delivery_options(json!({})),
+            "case {case}: a freshly created set must report the account's delivery behaviour, \
+             got {fresh:?}"
+        );
+
+        // A write of its own: the members it states, beside the mode every read states.
+        let configured = json!({"TlsPolicy": "REQUIRE", "MaxDeliverySeconds": 900});
+        let written = ses
+            .call(
+                "PUT",
+                &format!("/v2/email/configuration-sets/{name}/delivery-options"),
+                Some(configured.clone()),
+            )
+            .await;
+        assert_eq!(
+            written.status,
+            200,
+            "case {case}: expected 200 from PutConfigurationSetDeliveryOptions, got {} ({})",
+            written.status,
+            written.message()
+        );
+        let after_write = reported(&ses, name).await;
+        assert_eq!(
+            after_write,
+            reported_delivery_options(configured.clone()),
+            "case {case}: expected the configured members beside the account's mode, got \
+             {after_write:?}"
+        );
+
+        // And a write that states no member resets the set to following the account, which the
+        // read states the same way it did before anything configured delivery.
+        let reset = ses
+            .call(
+                "PUT",
+                &format!("/v2/email/configuration-sets/{name}/delivery-options"),
+                Some(json!({})),
+            )
+            .await;
+        assert_eq!(
+            reset.status,
+            200,
+            "case {case}: expected 200 from the resetting PutConfigurationSetDeliveryOptions, \
+             got {} ({})",
+            reset.status,
+            reset.message()
+        );
+        let after_reset = reported(&ses, name).await;
+        assert_eq!(
+            after_reset,
+            reported_delivery_options(json!({})),
+            "case {case}: a set reset to configuring no delivery must report the account's \
+             delivery behaviour, got {after_reset:?}"
         );
     }
 }

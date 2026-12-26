@@ -3,13 +3,16 @@
 //! WHICH identifier a `QueueARN` refusal names, end to end over the wire.
 //!
 //! RULE: the parameter refusal a queue record operation states for a `QueueARN` it cannot address a
-//! queue by takes one of two recorded forms, and which one is a fact of the CLAUSE the value broke:
+//! queue by takes one of two recorded forms, and which one is a fact of the VALUE the clause faulted:
 //! the clause faulting the queue NAME the ARN carries — the part of the value the caller supplied as
 //! the name of a resource — reproduces the submitted ARN between "Value" and "for parameter"
 //! (`Value <the ARN the request sent> for parameter QueueARN is invalid. Reason: <clause>`), while
 //! every clause faulting a segment of the ARN's STRUCTURE states the same sentence with no value at
 //! all, because such a value could not be read as an identifier and no segment of it is the thing to
-//! name. The error class is the one parameter error these operations declare,
+//! name. A name PAST the length a name of this service may be is stated the second way too: a value
+//! that long carries no name this service could hold, so there is none in it to quote back
+//! (RECORDED, at the member's own 2048-character maximum). The error class is the one parameter
+//! error these operations declare,
 //! `InvalidArgumentException`
 //! (`smithy_query(query="operation",operation="UpdateDeadLetterQueueRecordsVisibility")`:
 //! `QueueARN` required, `@length` 1..2048, `@pattern ^arn:aws.*:kinesis:.*:\d{12}:queue/\S+$`;
@@ -19,11 +22,11 @@
 //! The echoed value is the REQUEST's and nothing else: the rows below differ along every part of the
 //! identifier the rule generalises over — the partition, the Region it names (the one the request
 //! reached and another), the account, the character that puts the name outside the charset a name of
-//! this service is written with, the extra path segment an ARN of a held queue can grow, and a name
-//! one character past the length a name may be — and each is asserted against the exact bytes that
-//! row sent. Both of this service's refusal layers are driven, since the member's published
-//! expression excludes a name carrying whitespace and admits one carrying any other character no
-//! name may, and every row runs against every operation of the record surface.
+//! this service is written with, the extra path segment an ARN of a held queue can grow, and the
+//! name's length at the bound, one past it and far past it — and each is asserted against the exact
+//! bytes that row sent. Both of this service's refusal layers are driven, since the member's
+//! published expression excludes a name carrying whitespace and admits one carrying any other
+//! character no name may, and every row runs against every operation of the record surface.
 
 use serde_json::{json, Value};
 
@@ -41,6 +44,11 @@ const QUEUE_NAME_CLAUSE: &str = "queue name contains invalid characters.";
 /// member of this model declares (`smithy_query(query="shape",shape="QueueName")` -> `@length`
 /// 1..128), so a longer one names no queue this service can hold.
 const MAX_QUEUE_NAME_LENGTH: usize = 128;
+
+/// The most characters the `QueueARN` member itself carries
+/// (`smithy_query(query="operation",operation="ReceiveDeadLetterQueueRecords")`: `@length` 1..2048),
+/// which is the longest value that reaches a clause of this grammar at all.
+const MAX_QUEUE_ARN_LENGTH: usize = 2048;
 
 /// A Region this service serves that is not the one these requests are signed for.
 const ANOTHER_REGION: &str = "eu-west-3";
@@ -113,8 +121,14 @@ async fn the_queue_name_clause_reproduces_the_submitted_identifier() {
             queue_arn_of("aws", REGION, "a-queue:1"),
         ),
         (
-            "a name one character past the length a name may be",
-            queue_arn_of("aws", REGION, &"q".repeat(MAX_QUEUE_NAME_LENGTH + 1)),
+            // AT the length a name may be, which is still a name to quote back: the length is
+            // where the two forms part, so the bound itself is driven here.
+            "a name at the length a name may be, carrying a character no name may",
+            queue_arn_of(
+                "aws",
+                REGION,
+                &format!("{}+", "q".repeat(MAX_QUEUE_NAME_LENGTH - 1)),
+            ),
         ),
         (
             "an identifier of another partition",
@@ -238,6 +252,102 @@ async fn a_structural_clause_withholds_the_submitted_identifier() {
             assert!(
                 !message.contains(arn.as_str()),
                 "case {case}: expected the submitted value withheld, got {message:?}"
+            );
+        }
+    }
+}
+
+/// RULE, along the dimension the two forms part on: the queue-name clause reproduces the submitted
+/// identifier while the name it carries is within the length a name of this service may be, and
+/// states the sentence with no value at all once the name is past it — a value that long carries no
+/// name this service could hold, so there is none in it to quote back.
+///
+/// The rows run the name's length at the published bound (quoted), one character past it and far
+/// past it, up to an identifier at the `QueueARN` member's own 2048-character maximum (withheld),
+/// each over every operation of the record surface. Each row's name is otherwise a name this
+/// service admits — nothing but the characters a name is written with — so what the row changes is
+/// the length alone, and a sentence that quoted the value would carry the whole of a 2 KiB
+/// identifier.
+#[tokio::test]
+async fn a_name_past_the_length_a_name_may_be_withholds_the_submitted_identifier() {
+    let emulator = Emulator::new();
+
+    // The identifier at the member's own maximum: the queue ARN prefix continued with a name
+    // padded out to exactly 2048 characters, which is what a caller sending an oversized name can
+    // still get past the member's own `@length`.
+    let padded = {
+        let prefix = queue_arn_of("aws", REGION, "");
+        let padding = MAX_QUEUE_ARN_LENGTH - prefix.len();
+        queue_arn_of("aws", REGION, &"p".repeat(padding))
+    };
+    assert_eq!(
+        padded.len(),
+        MAX_QUEUE_ARN_LENGTH,
+        "the padded identifier must sit at the member's own maximum, it is {} characters",
+        padded.len()
+    );
+
+    // (case, the identifier, whether the sentence reproduces it).
+    let rows: Vec<(&str, String, bool)> = vec![
+        (
+            "a name at the length a name may be, outside the charset",
+            queue_arn_of(
+                "aws",
+                REGION,
+                &format!("{}+", "q".repeat(MAX_QUEUE_NAME_LENGTH - 1)),
+            ),
+            true,
+        ),
+        (
+            "a name one character past the length a name may be",
+            queue_arn_of("aws", REGION, &"q".repeat(MAX_QUEUE_NAME_LENGTH + 1)),
+            false,
+        ),
+        (
+            "a name far past the length a name may be",
+            queue_arn_of("aws", REGION, &"q".repeat(MAX_QUEUE_NAME_LENGTH * 4)),
+            false,
+        ),
+        (
+            "an identifier padded out to the member's own maximum",
+            padded,
+            false,
+        ),
+    ];
+
+    for (row, arn, quotes_value) in rows {
+        for (operation, template) in record_operations() {
+            let case = format!("{operation}/{row}");
+            let mut body = template.clone();
+            body["QueueARN"] = json!(arn);
+            let (status, response) = emulator.call(operation, &body).await;
+            assert_eq!(
+                status, 400,
+                "case {case}: expected the parameter refusal, got {status} with body {response}"
+            );
+            let code = error_code(&response);
+            assert_eq!(
+                code, INVALID_ARGUMENT_EXCEPTION,
+                "case {case}: expected {INVALID_ARGUMENT_EXCEPTION}, got {code:?} in {response}"
+            );
+            let expected = if quotes_value {
+                format!("Value {arn} for parameter QueueARN is invalid. Reason: {QUEUE_NAME_CLAUSE}")
+            } else {
+                format!("Value for parameter QueueARN is invalid. Reason: {QUEUE_NAME_CLAUSE}")
+            };
+            let message = error_message(&response);
+            assert_eq!(
+                message, expected,
+                "case {case}: expected {expected:?}, got {message:?}"
+            );
+            // A sentence that withholds the value quotes no slice of the name either, so a
+            // caller cannot size the answer by what it sent.
+            assert_eq!(
+                message.contains(arn.as_str()),
+                quotes_value,
+                "case {case}: expected the submitted value {}, got a {}-character message",
+                if quotes_value { "reproduced" } else { "withheld" },
+                message.len()
             );
         }
     }

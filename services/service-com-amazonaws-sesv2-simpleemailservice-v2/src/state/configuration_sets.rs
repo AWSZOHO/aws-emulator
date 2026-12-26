@@ -219,7 +219,7 @@ impl ::service_common::ses_configuration_sets::AccountConfigurationSetRecord
             // structure are not the shared one, so they stay — and a structure left with no
             // member at all carries nothing of the set's own, exactly as a write that
             // stated none leaves it ([`configuration_set_delivery_options`]); such a set
-            // overrides no delivery behaviour, so a read of it reports no delivery object
+            // overrides no delivery behaviour, so a read of it reports the account's
             // ([`ConfigurationSetRecord::reported_delivery_options`]).
             (None, Some(held)) => {
                 let cleared = crate::ops::types::DeliveryOptions {
@@ -515,29 +515,20 @@ impl ConfigurationSetRecord {
         }
     }
 
-    /// The modelled `DeliveryOptions` view of this record: the delivery configuration this
-    /// set carries OF ITS OWN, or `None` for a set that carries none.
+    /// The modelled `DeliveryOptions` view of this record: the delivery behaviour this set is
+    /// read back with, which EVERY set has.
     ///
-    /// `DeliveryOptions` is one of the option objects a set either HAS or does not
-    /// ([`Self::archiving_options`], the tracking, suppression and VDM preferences): it is
-    /// the delivery behaviour the set OVERRIDES — `SharedPoolDeliveryMode` "overrides the
-    /// shared pool delivery mode of your account", and a set that states none "uses the
-    /// shared pool delivery mode of your account" — so a set no write configured delivery for
-    /// overrides nothing and is read back with no such object at all, exactly as a set bound
-    /// to no archive carries no `ArchivingOptions`. The structure's presence is what tells a
-    /// client "this set overrides delivery behaviour" from "this set follows the account".
-    ///
-    /// What is inside the structure a set DOES carry is what a write configured, PLUS the
-    /// member whose own documentation states the value a set that configured none is
-    /// delivered under: `SharedPoolDeliveryMode` documents that "if you don't specify a value,
-    /// the configuration set uses the shared pool delivery mode of your account", which is
-    /// exactly what its `ACCOUNT` value names, so a set whose delivery configuration states no
-    /// mode is read back under that value rather than with no mode at all
-    /// ([`super::SHARED_POOL_DELIVERY_MODE_ACCOUNT`]). A member the model gives no such value
-    /// for — the TLS policy, the dedicated pool, the delivery window — is absent where no
-    /// write stated it rather than reported as the behaviour a send falls back to, and a
-    /// write that states only one member leaves the rest absent rather than retaining what an
-    /// earlier write stored.
+    /// A set either overrides delivery behaviour of its own or follows the account's, and the
+    /// read reports the behaviour either way — recorded: a set no write configured delivery for
+    /// is read back with a `DeliveryOptions` structure all the same, carrying the shared-pool
+    /// delivery mode and nothing else. That mode is the one member the model gives a value for
+    /// a set that states none: `SharedPoolDeliveryMode` documents that "if you don't specify a
+    /// value, the configuration set uses the shared pool delivery mode of your account", which
+    /// is exactly what its `ACCOUNT` value names ([`super::SHARED_POOL_DELIVERY_MODE_ACCOUNT`]).
+    /// A member the model gives no such value for — the TLS policy, the dedicated pool, the
+    /// delivery window — is absent where no write stated it rather than reported as the
+    /// behaviour a send falls back to, and a write that states only one member leaves the rest
+    /// absent rather than retaining what an earlier write stored.
     ///
     /// One projection shared by every operation that reports a set's delivery options, so a
     /// write and the read after it cannot disagree. The record itself keeps holding the mode
@@ -545,14 +536,14 @@ impl ConfigurationSetRecord {
     /// write that states no member resets the set to following the account's delivery
     /// behaviour rather than to a configuration of its own: the defaulted mode is the READING
     /// of a stored configuration, not a value stored by a read.
-    pub fn reported_delivery_options(&self) -> Option<crate::ops::types::DeliveryOptions> {
-        let mut reported = self.delivery_options.clone()?;
+    pub fn reported_delivery_options(&self) -> crate::ops::types::DeliveryOptions {
+        let mut reported = self.delivery_options.clone().unwrap_or_default();
         let shared_pool_delivery_mode = reported
             .shared_pool_delivery_mode
             .take()
             .unwrap_or_else(|| super::SHARED_POOL_DELIVERY_MODE_ACCOUNT.to_string());
         reported.shared_pool_delivery_mode = Some(shared_pool_delivery_mode);
-        Some(reported)
+        reported
     }
 
     /// The modelled `ArchivingOptions` view of this record, reported only where the set names
@@ -850,8 +841,8 @@ pub fn event_destination_does_not_exist(
 /// delivered under where a set configured none is the service's own, and no value of the
 /// set's. A request that states NO member at all leaves the set carrying nothing of its
 /// own — `Ok(None)` — which is what RESETS the members an earlier write stored, leaving the
-/// set following the account's delivery behaviour, which a read of it reports by carrying no
-/// delivery object at all ([`ConfigurationSetRecord::reported_delivery_options`]). Each
+/// set following the account's delivery behaviour, which a read of it reports as the
+/// shared-pool delivery mode alone ([`ConfigurationSetRecord::reported_delivery_options`]). Each
 /// enum-valued member —
 /// `TlsPolicy` and `SharedPoolDeliveryMode` — carries its value as a plain string, so its
 /// value set is enforced here with the service's shared wording
