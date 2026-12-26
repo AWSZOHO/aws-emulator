@@ -86,6 +86,11 @@ aws-sdk-kinesis = { version = "1", default-features = false }
 # holds the stream a media source names — built once here for every such service, with the same
 # features left out for the same reason.
 aws-sdk-kinesisvideo = { version = "1", default-features = false }
+# `chime_sdk_meetings_client`: the in-process Amazon Chime SDK Meetings client a service
+# RESOLVING a caller-supplied meeting ARN asks `GetMeeting` through — whether that control
+# plane still holds the meeting a media source names — built once here for every such
+# service, with the same features left out for the same reason.
+aws-sdk-chimesdkmeetings = { version = "1", default-features = false }
 # `sqs_client`: the in-process Amazon SQS client a service DELIVERING a message sends through,
 # built once here for the same reason and with the same features left out, so it too can reach
 # nothing off this process.

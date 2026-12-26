@@ -235,7 +235,8 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // service PUBLISHES for the violated member's shape, which is the model's own text
         // for almost every shape of this model, the bare grammar — the text without either
         // anchor — for the shapes it publishes that way, and that text less its CLOSING
-        // anchor for the name grammar both of its name shapes declare. Which form a shape
+        // anchor for the grammars published that way (the name grammar both of its name
+        // shapes declare, and the PII entity type grammar). Which form a shape
         // takes cannot be read off the text, so it is reference data kept in
         // [`published_patterns`], whose drops are the shared
         // `service_common::validation::unanchored` and `unanchored_at_the_close`; the CHECK
