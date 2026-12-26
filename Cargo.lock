@@ -13879,6 +13879,7 @@ dependencies = [
  "service-com-amazonaws-cloudfront-cloudfront2020-05-31",
  "service-com-amazonaws-cloudwatch-graniteserviceversion20100801",
  "service-com-amazonaws-cloudwatchlogs-logs-20140328",
+ "service-com-amazonaws-codebuild-codebuild-20161006",
  "service-com-amazonaws-codedeploy-codedeploy-20141006",
  "service-com-amazonaws-codeguruprofiler-codeguruprofiler",
  "service-com-amazonaws-codepipeline-codepipeline-20150709",
